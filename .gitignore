@@ -1,0 +1,9 @@
+# Données : trop volumineuses, reproductibles avec les scripts
+data/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
