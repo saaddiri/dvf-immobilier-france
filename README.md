@@ -2,7 +2,7 @@
 
 **Question :** combien coûte réellement un m² d'appartement dans une commune, et comment les prix ont-ils évolué entre 2021 et 2025 ?
 
-Projet de portfolio : pipeline Python + DuckDB sur ~20 millions de lignes de données publiques, tests de qualité, rapport Power BI.
+Projet de portfolio : pipeline Python + DuckDB sur ~20 millions de lignes de données publiques, tests de qualité, rapport Power BI et interface web Streamlit.
 
 ## Aperçu du rapport
 
@@ -19,7 +19,7 @@ Projet de portfolio : pipeline Python + DuckDB sur ~20 millions de lignes de don
 - **Jeu de données :** [Demandes de valeurs foncières géolocalisées](https://www.data.gouv.fr/datasets/demandes-de-valeurs-foncieres-geolocalisees/informations) (data.gouv.fr), dérivé de la base DVF de la DGFiP.
 - **Licence :** Licence Ouverte 2.0.
 - **Fichiers utilisés :** 5 fichiers annuels (2021 à 2025), téléchargés le 28 octobre 2026.
-- **Référentiel géographique :** INSEE, Code officiel géographique 2026 (départements et régions).
+- **Référentiel géographique :** INSEE, Code officiel géographique 2026 (communes, départements et régions).
 - Les données ne sont **pas** dans ce dépôt (trop volumineuses) : voir « Reproduire ».
 
 ## Définitions
@@ -38,7 +38,8 @@ DVF (CSV.gz) ─► DuckDB (table brute) ─► ventes d'appartements ─► ind
                                                                    │
                                   Parquet (modèle en étoile) ◄─────┘
                                            │
-                                       Power BI
+                               ┌───────────┴───────────┐
+                           Power BI            Streamlit (web)
 ```
 
 | Étape | Script |
@@ -50,12 +51,16 @@ DVF (CSV.gz) ─► DuckDB (table brute) ─► ventes d'appartements ─► ind
 | Référentiel département → région | `src/05_referentiel_geo.py` |
 | Export Power BI (dimensions, faits) | `src/06_export_powerbi.py` |
 | Table des ventes (1 ligne par vente) | `src/07_export_fact_vente.py` |
+| Contrôle des codes commune avec le COG INSEE | `src/08_controle_cog.py` |
+| Interface web | `app/app.py` |
 | Tests de qualité des données | `tests/test_qualite.py` |
+| Tests de l'interface web | `tests/test_app.py` |
 
 ## Choix techniques
 
 - **DuckDB** (et non Pandas ou PostgreSQL) : ~20 millions de lignes sur un PC à 16 Go. DuckDB lit les CSV compressés, calcule les médianes en SQL et exporte en Parquet, sans serveur à installer.
 - **Parquet** pour Power BI : fichiers compacts, types conservés (les codes commune restent en texte, donc `01` ne devient pas `1`).
+- **Streamlit** pour l'interface web : une application en Python, sans HTML ni serveur à écrire, qui lit directement les Parquet avec DuckDB. Elle complète Power BI pour un utilisateur sans licence ni Windows.
 - **Pas de Docker, d'Airflow ni de Spark :** les données sont statiques et tiennent sur un ordinateur personnel.
 - **Power BI :** modèle en étoile (`dim_commune`, `dim_annee`, tables de faits). Les médianes ne s'additionnent pas, donc les mesures DAX recalculent la médiane sur les ventes de `fact_vente` :
 
@@ -101,13 +106,13 @@ Soit +208 € (+6,7 %) entre 2021 et 2025 pour la médiane nationale. C'est une 
 - Le prix peut inclure une cave ou un parking (dépendances non séparées).
 - 48 communes n'ont pas de coordonnées : absentes de la carte.
 - `id_mutation` n'est pas stable d'une livraison DVF à l'autre : les résultats peuvent légèrement changer avec une nouvelle version des fichiers.
-- Deux communes, Saint-Martin (`97127`) et Saint-Barthélemy (`97123`), sont encore rattachées à la Guadeloupe (971) dans DVF, alors qu'elles en sont séparées depuis 2007 (contrôle avec le Code officiel géographique INSEE 2026). Saint-Martin est donc comptée dans la Guadeloupe ; non corrigé.
-- 88 codes commune sont d'anciens codes de communes fusionnées (8 687 ventes), non traité.
+- Deux communes, Saint-Martin (`97127`) et Saint-Barthélemy (`97123`), sont encore rattachées à la Guadeloupe (971) dans DVF, alors qu'elles en sont séparées depuis 2007 (contrôle `src/08_controle_cog.py`, avec le Code officiel géographique INSEE 2026). Saint-Martin est donc comptée dans la Guadeloupe ; non corrigé.
+- 88 codes commune sont d'anciens codes de communes fusionnées (8 687 ventes), et 16 autres codes sont absents du COG 2026 : non traité (même contrôle).
 - La carte et le classement ne montrent que les communes fiables ; les petites communes sont absentes.
 
 ## Reproduire
 
-Python 3.12. Placer les 5 fichiers annuels dans `data/raw/` (`dvf_2021.csv.gz` … `dvf_2025.csv.gz`) et `v_departement_2026.csv` et `v_region_2026.csv` (INSEE) dans `data/raw/ref/`.
+Python 3.11 ou plus récent (développé avec 3.12). Placer les 5 fichiers annuels dans `data/raw/` (`dvf_2021.csv.gz` … `dvf_2025.csv.gz`) et `v_commune_2026.csv`, `v_departement_2026.csv` et `v_region_2026.csv` (INSEE) dans `data/raw/ref/`.
 
 ```
 python -m venv .venv
@@ -120,14 +125,33 @@ python src/04_classements_export.py
 python src/05_referentiel_geo.py
 python src/06_export_powerbi.py
 python src/07_export_fact_vente.py
+python src/08_controle_cog.py
 pytest -v
+streamlit run app/app.py
 ```
 
 Le rapport est dans `powerbi/dvf_immobilier.pbix` (les fichiers Parquet de `data/processed/powerbi/` sont sa source).
 
+## Interface web
+
+![Interface web Streamlit](docs/img/app_streamlit.png)
+
+Une application Streamlit (`app/app.py`) lit les fichiers Parquet produits par le pipeline (`data/processed/powerbi/`) :
+
+- prix médian national, nombre de ventes et évolution 2021 → 2025 ;
+- recherche d'une commune et courbe de son prix médian au m² par année ;
+- comparaison de deux communes, avec le nombre de ventes, le département et la région ;
+- avertissement quand une médiane est peu fiable (moins de 20 ventes ou résidence dominante).
+
+```
+streamlit run app/app.py
+```
+
+Elle s'ouvre sur `http://localhost:8501`. Le pipeline (scripts 01 à 07) doit avoir été lancé avant ; sinon, l'application indique les fichiers manquants.
+
 ## Tests
 
-16 tests de qualité (`pytest -v`) : données brutes intactes, une ligne par vente, aucune valeur vide sur les colonnes clés, `prix_m2 = valeur / surface`, règles de filtrage respectées, codes commune à 5 caractères, entonnoir décroissant, règles de fiabilité, intégrité du modèle en étoile, cohérence de `fact_vente`.
+18 tests (`pytest -v`). 16 tests de qualité des données (`tests/test_qualite.py`) : données brutes intactes, une ligne par vente, aucune valeur vide sur les colonnes clés, `prix_m2 = valeur / surface`, règles de filtrage respectées, codes commune à 5 caractères, entonnoir décroissant, règles de fiabilité, intégrité du modèle en étoile, cohérence de `fact_vente`. 2 tests de l'interface (`tests/test_app.py`) : l'application démarre sans erreur et la comparaison de deux communes affiche les bonnes communes.
 
 ## Pistes d'amélioration
 
